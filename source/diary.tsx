@@ -1,7 +1,7 @@
 "use client";
 
 import {
-  Activity, ArrowDownToLine, ArrowRight, CalendarDays, Cat, ChevronRight, ClipboardList,
+  Activity, ArrowDownToLine, ArrowRight, CalendarDays, ChevronRight, ClipboardList,
   History, House, Pencil, Plus, Scale, X,
 } from "lucide-react";
 import { useEffect, useRef, useState, type FormEvent } from "react";
@@ -21,7 +21,7 @@ const catInfo = (cat: CatId) => cats.find(({ id }) => id === cat)!;
 
 function CatBadge({ cat, className = "" }: { cat: CatId; className?: string }) {
   return <span className={`cat-badge ${catInfo(cat).color} ${className}`} aria-hidden="true">
-    {cat === "dami" ? <img className="dami-avatar" src="./dami-avatar.jpg" alt="" /> : <Cat size={23} strokeWidth={1.65} />}
+    <img className="cat-avatar" src={`./${cat}-avatar.jpg`} alt="" />
   </span>;
 }
 

@@ -68,7 +68,6 @@ lucide-react/dist/esm/icons/activity.mjs:
 lucide-react/dist/esm/icons/arrow-down-to-line.mjs:
 lucide-react/dist/esm/icons/arrow-right.mjs:
 lucide-react/dist/esm/icons/calendar-days.mjs:
-lucide-react/dist/esm/icons/cat.mjs:
 lucide-react/dist/esm/icons/chevron-right.mjs:
 lucide-react/dist/esm/icons/clipboard-list.mjs:
 lucide-react/dist/esm/icons/house.mjs:

@@ -2,7 +2,7 @@ export const cats = [
   { id: "dami", name: "大咪", color: "apricot" },
   { id: "nuomi", name: "糯米", color: "mint" },
   { id: "buding", name: "布丁", color: "honey" },
-  { id: "tangyuan", name: "汤圆（小白）", color: "lilac" },
+  { id: "tangyuan", name: "汤圆（小咪）", color: "lilac" },
   { id: "rousong", name: "肉松", color: "sky" },
 ] as const;
 
