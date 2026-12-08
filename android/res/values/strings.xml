@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">大咪体重日记</string>
+    <string name="app_unavailable">暂时无法打开日记，请检查网络后重试。</string>
+    <string name="outside_site">此应用只能打开大咪体重日记。</string>
+    <string name="retry">重新打开日记</string>
+</resources>

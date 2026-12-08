@@ -1,0 +1,14 @@
+{
+  "name": "dami-weight-diary",
+  "private": true,
+  "scripts": {
+    "build": "esbuild source/index.tsx --bundle --minify --jsx=automatic --legal-comments=linked --outdir=.",
+    "preview": "python -m http.server 5194 --bind 127.0.0.1"
+  },
+  "dependencies": {
+    "lucide-react": "1.31.0",
+    "react": "19.2.6",
+    "react-dom": "19.2.6"
+  },
+  "devDependencies": { "esbuild": "0.28.0" }
+}
