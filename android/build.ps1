@@ -55,9 +55,9 @@ try {
     Invoke-BuildTool $java @('-jar',$apkSigner,'sign','--ks',$key,'--ks-key-alias','dami',
         '--ks-pass','env:DAMI_APK_SIGN_PASS','--out',"$build/signed.apk","$build/aligned.apk")
     Invoke-BuildTool $java @('-jar',$apkSigner,'verify','--verbose',"$build/signed.apk")
+    Invoke-BuildTool (Join-Path $sdk 'aapt.exe') @('dump','badging',"$build/signed.apk")
     $target = [IO.Path]::GetFullPath($OutputApk)
     Copy-Item -LiteralPath "$build/signed.apk" -Destination $target
-    Invoke-BuildTool (Join-Path $sdk 'aapt.exe') @('dump','badging',$target)
     Write-Output $target
 } finally {
     Remove-Item Env:DAMI_APK_SIGN_PASS -ErrorAction SilentlyContinue
