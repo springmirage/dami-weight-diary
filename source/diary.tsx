@@ -10,7 +10,7 @@ import {
   type CatId, type Draft, type WeighIn,
 } from "./weight-diary";
 import { WeightChart } from "./weight-chart";
-import { readDiary, legacyRows, saveRemote } from "./storage";
+import { configured, readDiary, legacyRows, saveRemote } from "./storage";
 
 type FilterCat = CatId | "all";
 type Range = 30 | 90 | "all";
@@ -59,9 +59,8 @@ export function Diary() {
   const [to, setTo] = useState("");
   const [editor, setEditor] = useState<Entry | null>(null);
   const [notice, setNotice] = useState("");
-  const [token, setToken] = useState("");
+  const [password, setPassword] = useState("");
   const [legacy, setLegacy] = useState<WeighIn[]>([]);
-  const [auth, setAuth] = useState(false);
   const confirmed = useRef(false);
   const writing = useRef(false);
   const revision = useRef(0);
@@ -77,7 +76,7 @@ export function Diary() {
       active = new AbortController();
       let delay = 90000;
       try {
-        const result = await readDiary(token, active.signal, !confirmed.current);
+        const result = await readDiary(active.signal);
         if (disposed || version !== revision.current) return;
         setRecords(result.rows.toSorted(sortNewest));
         if (!result.warning) {
@@ -104,7 +103,7 @@ export function Diary() {
       events.forEach(event => window.removeEventListener(event, refresh));
       document.removeEventListener("visibilitychange", refresh);
     };
-  }, [loadAttempt, token]);
+  }, [loadAttempt]);
   useEffect(() => {
     if (!notice) return;
     const timer = window.setTimeout(() => setNotice(""), 4200);
@@ -148,13 +147,13 @@ export function Diary() {
     try {
       const rows = await saveRemote(credential, {id, ...draft}, edit ?? null);
       confirmed.current = true;
-      setToken(credential);
+      setPassword(credential);
       setRecords(rows.toSorted(sortNewest));
       setLoadError("");
       setEditor(null);
       setNotice("已保存到云端");
     } catch (error) {
-      setToken("");
+      setPassword("");
       throw error;
     } finally {
       writing.current = false;
@@ -187,7 +186,7 @@ export function Diary() {
             <h1>{view === "history" ? "历史记录" : `${catInfo(focusCat).name}的体重`}</h1>
             {view === "overview" && <p className="heading-date"><CalendarDays size={15} />{displayDate(today)}</p>}
           </div>
-          <button className="primary-button add-button" disabled={!records} onClick={() => setEditor({ cat: view === "overview" ? focusCat : "dami" })}>
+          <button className="primary-button add-button" disabled={!records || !configured} onClick={() => setEditor({ cat: view === "overview" ? focusCat : "dami" })}>
             <Plus size={19} />记体重
           </button>
         </section>
@@ -197,10 +196,10 @@ export function Diary() {
             const record = records?.find(r => r.id === row.id || (r.cat === row.cat && r.day === row.day));
             setEditor({cat: row.cat, record, draft: row});
           }}/></details>}
+        {!configured && <p role="status">家庭同步尚未启用，当前仅供查看。</p>}
         {loadError && <section className="panel loading-panel" role="alert">
           <p>{loadError}{records && confirmed.current && " 当前列表可能已过期。"}</p>
           <button className="outline-button" onClick={() => setLoadAttempt(count => count + 1)}>重新加载</button>
-          <button className="outline-button" onClick={() => setAuth(true)}>重新授权</button>
         </section>}
         {!records ? (loadError ? null : <section className="panel loading-panel" aria-busy="true">正在加载称重记录…</section>) :
           view === "overview" ? <>
@@ -263,9 +262,7 @@ export function Diary() {
             <div className="panel-heading">
               <h2 id="all-records-title"><ClipboardList size={19} />称重记录 <span className="record-count">{history.length} 笔</span></h2>
               <div className="history-actions">
-              <button className="outline-button" onClick={() => token ? setToken("") : setAuth(true)}>
-                {token ? "退出授权" : "授权快速刷新"}
-              </button>
+              {password && <button className="outline-button" onClick={() => setPassword("")}>忘记家庭密码</button>}
               <button className="outline-button" disabled={!records.length} onClick={() => downloadRecords(records)}>
                 <ArrowDownToLine size={17} />导出全部 CSV
               </button>
@@ -283,37 +280,16 @@ export function Diary() {
       </main>
 
       {notice && <div className="toast" role="status">{notice}</div>}
-      {editor && <Editor token={token} entry={editor} close={() => setEditor(null)} save={save} />}
-      {auth && <AuthDialog close={() => setAuth(false)} authorize={value => { setToken(value); setAuth(false); }} />}
+      {editor && <Editor password={password} entry={editor} close={() => setEditor(null)} save={save} />}
     </>
   );
 }
 
 function Credential() {
-  return <label>GitHub 令牌
-    <input name="github-token" type="password" required autoComplete="current-password" />
-    <small>仅授权 dami-weight-diary 的 Contents 读写权限。本次打开期间有效，记录和备注将公开。</small>
+  return <label>家庭密码
+    <input name="family-password" type="password" required autoComplete="current-password" />
+    <small>密码仅在本次打开期间使用。称重记录和备注公开可见。</small>
   </label>;
-}
-
-function AuthDialog({ close, authorize }: {close: () => void; authorize: (value: string) => void}) {
-  const dialog = useRef<HTMLDialogElement>(null);
-  useEffect(() => { dialog.current?.showModal(); }, []);
-  return <dialog ref={dialog} className="entry-dialog" onCancel={close} aria-label="云端授权">
-    <div className="dialog-content">
-      <h2>云端授权</h2>
-      <form onSubmit={event => {
-        event.preventDefault();
-        authorize(String(new FormData(event.currentTarget).get("github-token") ?? "").trim());
-      }}>
-        <Credential/>
-        <div className="dialog-actions">
-          <button className="outline-button" type="button" onClick={close}>取消</button>
-          <button className="primary-button" type="submit">连接云端</button>
-        </div>
-      </form>
-    </div>
-  </dialog>;
 }
 
 function Records({ rows, onEdit }: { rows: WeighIn[]; onEdit: (record: WeighIn) => void }) {
@@ -325,13 +301,13 @@ function Records({ rows, onEdit }: { rows: WeighIn[]; onEdit: (record: WeighIn) 
       <td>{catInfo(record.cat).name}{record.note && <span className="mobile-note">{record.note}</span>}</td>
       <td className="table-weight">{grams(record.weightMg)} <small>g</small></td>
       <td className="note-column">{record.note || "—"}</td>
-      <td><button className="icon-button edit-button" title="修改记录" aria-label={`修改 ${record.day} ${catInfo(record.cat).name}的记录`} onClick={() => onEdit(record)}><Pencil size={16} /></button></td>
+      <td><button disabled={!configured} className="icon-button edit-button" title="修改记录" aria-label={`修改 ${record.day} ${catInfo(record.cat).name}的记录`} onClick={() => onEdit(record)}><Pencil size={16} /></button></td>
     </tr>)}</tbody>
   </table>;
 }
 
-function Editor({ entry, close, save, token }: {
-  token: string;
+function Editor({ entry, close, save, password }: {
+  password: string;
   entry: Entry; close: () => void; save: (draft: Draft, id: string, credential: string, edit?: WeighIn) => Promise<void>;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
@@ -356,7 +332,7 @@ function Editor({ entry, close, save, token }: {
       setError("请检查体重，可填写 3600 或 3.6kg。");
       return;
     }
-    const credential = token || String(new FormData(event.currentTarget).get("github-token") ?? "").trim();
+    const credential = password || String(new FormData(event.currentTarget).get("family-password") ?? "");
     setWorking(true);
     try { await save({ cat: primary, day, weightMg, note: note.trim() }, id, credential, entry.record); }
     catch (failure) { setError(failure instanceof Error ? failure.message : "保存失败，请重试。"); }
@@ -390,7 +366,7 @@ function Editor({ entry, close, save, token }: {
             </div>
           </div>
           <label>备注 <small>选填</small><textarea rows={2} maxLength={240} value={note} onChange={(event) => setNote(event.target.value)} /></label>
-          {!token && <Credential/>}
+          {!password && <Credential/>}
         </fieldset>
         {error && <p className="form-error" role="alert">{error}</p>}
         <div className="dialog-actions">
