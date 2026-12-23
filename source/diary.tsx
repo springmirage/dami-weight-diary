@@ -10,7 +10,7 @@ import {
   type CatId, type Draft, type WeighIn,
 } from "./weight-diary";
 import { WeightChart } from "./weight-chart";
-import { configured, readDiary, legacyRows, saveRemote } from "./storage";
+import { configured, readDiary, legacyRows, saveRemote, deviceKey, rememberedDevice, login, logout, DeviceExpired } from "./storage";
 
 type FilterCat = CatId | "all";
 type Range = 30 | 90 | "all";
@@ -59,7 +59,10 @@ export function Diary() {
   const [to, setTo] = useState("");
   const [editor, setEditor] = useState<Entry | null>(null);
   const [notice, setNotice] = useState("");
-  const [password, setPassword] = useState("");
+  const [device, setDevice] = useState(rememberedDevice);
+  const [signIn, setSignIn] = useState(!device);
+  const [pendingEditor, setPendingEditor] = useState<Entry | null>(null);
+  const [expired, setExpired] = useState(false);
   const [legacy, setLegacy] = useState<WeighIn[]>([]);
   const confirmed = useRef(false);
   const writing = useRef(false);
@@ -148,20 +151,66 @@ export function Diary() {
     window.scrollTo({ top: 0 });
   }
 
-  async function save(draft: Draft, id: string, credential: string, edit?: WeighIn) {
+  useEffect(() => {
+    function syncDevice(event: StorageEvent) {
+      if (event.key !== deviceKey && event.key !== null) return;
+      const next = rememberedDevice();
+      setDevice(next);
+      if (next) {
+        setSignIn(false);
+        setExpired(false);
+        setPendingEditor(null);
+      }
+    }
+    window.addEventListener("storage", syncDevice);
+    return () => window.removeEventListener("storage", syncDevice);
+  }, []);
+
+  function begin(entry: Entry) {
+    if (device) setEditor(entry);
+    else { setPendingEditor(entry); setSignIn(true); }
+  }
+
+  function remember(value: string) {
+    try {
+      localStorage.setItem(deviceKey, value);
+      setNotice("已登录，以后这台设备无需再输密码");
+    } catch { setNotice("设备存储不可用，本次登录仅在当前页面有效"); }
+    setDevice(value);
+    setExpired(false);
+    setSignIn(false);
+    if (pendingEditor) setEditor(pendingEditor);
+    setPendingEditor(null);
+  }
+
+  function forget() {
+    setDevice("");
+    try { if (rememberedDevice() === device) localStorage.removeItem(deviceKey); } catch {}
+  }
+
+  async function signOut() {
+    forget();
+    try { await logout(device); setNotice("已退出这台设备"); }
+    catch { setNotice("已在本机退出，未能确认服务器撤销授权"); }
+  }
+
+  async function save(draft: Draft, id: string, edit?: WeighIn) {
     if (writing.current) return;
     writing.current = true;
     revision.current++;
     try {
-      const rows = await saveRemote(credential, {id, ...draft}, edit ?? null);
+      const rows = await saveRemote(device, {id, ...draft}, edit ?? null);
       confirmed.current = true;
-      setPassword(credential);
       setRecords(rows.toSorted(sortNewest));
       setLoadError("");
       setEditor(null);
       setNotice("已保存到云端");
     } catch (error) {
-      setPassword("");
+      if (error instanceof DeviceExpired) {
+        forget();
+        setExpired(true);
+        setSignIn(true);
+      }
       throw error;
     } finally {
       writing.current = false;
@@ -194,7 +243,7 @@ export function Diary() {
             <h1>{view === "history" ? "历史记录" : `${catInfo(focusCat).name}的体重`}</h1>
             {view === "overview" && <p className="heading-date"><CalendarDays size={15} />{displayDate(today)}</p>}
           </div>
-          <button className="primary-button add-button" disabled={!records || !configured} onClick={() => setEditor({ cat: view === "overview" ? focusCat : "dami" })}>
+          <button className="primary-button add-button" disabled={!records || !configured} onClick={() => begin({ cat: view === "overview" ? focusCat : "dami" })}>
             <Plus size={19} />记体重
           </button>
         </section>
@@ -202,7 +251,7 @@ export function Diary() {
         {legacy.length > 0 && <details className="panel"><summary>旧版还有 {legacy.length} 笔与云端不一致，展开核对</summary>
           <Records rows={legacy} onEdit={row => {
             const record = records?.find(r => r.id === row.id || (r.cat === row.cat && r.day === row.day));
-            setEditor({cat: row.cat, record, draft: row});
+            begin({cat: row.cat, record, draft: row});
           }}/></details>}
         {!configured && <p role="status">家庭同步尚未启用，当前仅供查看。</p>}
         {loadError && <section className="panel loading-panel" role="alert">
@@ -264,13 +313,13 @@ export function Diary() {
                 <h2 id="recent-title"><ClipboardList size={19} />{catInfo(focusCat).name}的近期记录</h2>
                 <button className="text-button" onClick={() => navigate("history", focusCat)}>全部记录 <ArrowRight size={16} /></button>
               </div>
-              <Records rows={current.slice(0, 5)} onEdit={(record) => setEditor({ cat: record.cat, record })} />
+              <Records rows={current.slice(0, 5)} onEdit={(record) => begin({ cat: record.cat, record })} />
             </section>
           </> : <section className="panel history-panel full-history" aria-labelledby="all-records-title">
             <div className="panel-heading">
               <h2 id="all-records-title"><ClipboardList size={19} />称重记录 <span className="record-count">{history.length} 笔</span></h2>
               <div className="history-actions">
-              {password && <button className="outline-button" onClick={() => setPassword("")}>忘记家庭密码</button>}
+              <button className="outline-button" onClick={() => device ? signOut() : setSignIn(true)}>{device ? "退出本机登录" : "家庭登录"}</button>
               <button className="outline-button" disabled={!records.length} onClick={() => downloadRecords(records)}>
                 <ArrowDownToLine size={17} />导出全部 CSV
               </button>
@@ -283,21 +332,52 @@ export function Diary() {
               <label>开始日期<input type="date" value={from} max={to || today} onChange={(event) => setFrom(event.target.value)} /></label>
               <label>结束日期<input type="date" value={to} min={from || undefined} max={today} onChange={(event) => setTo(event.target.value)} /></label>
             </div>
-            <Records rows={history} onEdit={(record) => setEditor({ cat: record.cat, record })} />
+            <Records rows={history} onEdit={(record) => begin({ cat: record.cat, record })} />
           </section>}
       </main>
 
       {notice && <div className="toast" role="status">{notice}</div>}
-      {editor && <Editor password={password} entry={editor} close={() => setEditor(null)} save={save} />}
+      {editor && <Editor entry={editor} close={() => setEditor(null)} save={save} />}
+      {signIn && <FamilyLogin expired={expired} editing={!!editor} done={remember}
+        skip={() => {setSignIn(false); setPendingEditor(null);}} />}
     </>
   );
 }
 
-function Credential() {
-  return <label>家庭密码
-    <input name="family-password" type="password" required autoComplete="current-password" />
-    <small>密码仅在本次打开期间使用。称重记录和备注公开可见。</small>
-  </label>;
+function FamilyLogin({expired,editing,done,skip}: {
+  expired:boolean; editing:boolean; done:(device:string)=>void; skip:()=>void;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [working,setWorking] = useState(false);
+  const [error,setError] = useState("");
+  useEffect(() => {dialog.current?.showModal();}, []);
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (working) return;
+    const password = String(new FormData(event.currentTarget).get("family-password") ?? "");
+    setWorking(true);
+    setError("");
+    try { done(await login(password)); }
+    catch (e) { setError(e instanceof Error ? e.message : "登录失败，请重试。"); }
+    finally { setWorking(false); }
+  }
+  return <dialog ref={dialog} className="entry-dialog" aria-labelledby="family-title"
+    onCancel={event=>{event.preventDefault(); if (!working) skip();}}>
+    <div className="dialog-content">
+      <div className="panel-heading"><h2 id="family-title"><CatBadge cat="dami"/>家庭登录</h2></div>
+      <p className="sync-help">{expired ? "本机授权已失效，请重新登录。" : "登录一次，这台设备以后打开日记、记录或修改体重都不用再输密码。"}</p>
+      <form onSubmit={submit}>
+        <label>家庭密码<input name="family-password" type="password" required autoComplete="current-password" disabled={working}/>
+          <small>仅在自己的设备上登录。记录和备注公开可见。</small>
+        </label>
+        {error && <p role="alert" className="form-error">{error}</p>}
+        <div className="dialog-actions">
+          <button type="button" className="outline-button" disabled={working} onClick={skip}>{editing ? "返回表单" : "只查看"}</button>
+          <button type="submit" className="primary-button" disabled={working}>{working ? "正在登录…" : "登录并记住"}</button>
+        </div>
+      </form>
+    </div>
+  </dialog>;
 }
 
 function Records({ rows, onEdit }: { rows: WeighIn[]; onEdit: (record: WeighIn) => void }) {
@@ -314,9 +394,8 @@ function Records({ rows, onEdit }: { rows: WeighIn[]; onEdit: (record: WeighIn) 
   </table>;
 }
 
-function Editor({ entry, close, save, password }: {
-  password: string;
-  entry: Entry; close: () => void; save: (draft: Draft, id: string, credential: string, edit?: WeighIn) => Promise<void>;
+function Editor({ entry, close, save }: {
+  entry: Entry; close: () => void; save: (draft: Draft, id: string, edit?: WeighIn) => Promise<void>;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const record = entry.draft ?? entry.record;
@@ -340,9 +419,8 @@ function Editor({ entry, close, save, password }: {
       setError("请检查体重，可填写 3600 或 3.6kg。");
       return;
     }
-    const credential = password || String(new FormData(event.currentTarget).get("family-password") ?? "");
     setWorking(true);
-    try { await save({ cat: primary, day, weightMg, note: note.trim() }, id, credential, entry.record); }
+    try { await save({ cat: primary, day, weightMg, note: note.trim() }, id, entry.record); }
     catch (failure) { setError(failure instanceof Error ? failure.message : "保存失败，请重试。"); }
     finally { setWorking(false); }
   }
@@ -374,7 +452,6 @@ function Editor({ entry, close, save, password }: {
             </div>
           </div>
           <label>备注 <small>选填</small><textarea rows={2} maxLength={240} value={note} onChange={(event) => setNote(event.target.value)} /></label>
-          {!password && <Credential/>}
         </fieldset>
         {error && <p className="form-error" role="alert">{error}</p>}
         <div className="dialog-actions">

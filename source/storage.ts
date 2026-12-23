@@ -59,16 +59,40 @@ export async function readDiary(signal: AbortSignal) {
   return {rows, warning:"", delay: 5000};
 }
 
-export async function saveRemote(password: string, after: WeighIn, before: WeighIn | null) {
-  if (!configured) throw new Error("家庭同步尚未启用。");
-  if (!password) throw new Error("请填写家庭密码。");
+export const deviceKey = "springmirage.dami-diary.device.v1";
+export function rememberedDevice() {
+  try { return localStorage.getItem(deviceKey) || ""; } catch { return ""; }
+}
+export class DeviceExpired extends Error {}
+
+async function post(body: object) {
   const response = await timedFetch(api, 18000, {
     method:"POST", redirect:"error", cache:"no-store", credentials:"omit",
     headers:{"Content-Type":"application/json"},
-    body:JSON.stringify({password, before, after})
+    body:JSON.stringify(body)
   }).catch(() => {throw new Error("没有收到云端确认，请先核对记录再重试。");});
-  if (response.status === 401) throw new Error("家庭密码错误，请重新输入。");
   if (response.status === 429) throw new Error("尝试次数过多，请稍后再试。");
+  return response;
+}
+
+export async function login(password: string) {
+  const response = await post({action:"login",password});
+  if (response.status === 401) throw new Error("家庭密码错误，请重新输入。");
+  if (!response.ok) throw new Error("暂时无法登录，请稍后重试。");
+  const {device} = await response.json();
+  if (typeof device !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(device)) throw new Error("未收到设备授权，请重试。");
+  return device;
+}
+
+export async function logout(device: string) {
+  const response = await post({action:"logout",device});
+  if (!response.ok) throw new Error("设备授权未撤销");
+}
+
+export async function saveRemote(device: string, after: WeighIn, before: WeighIn | null) {
+  if (!device) throw new DeviceExpired("请先登录。");
+  const response = await post({device, before, after});
+  if (response.status === 401) throw new DeviceExpired("授权已失效，重新登录后可继续保存。");
   if (response.status === 409) throw new Error("其他设备已修改此记录或当天已有记录，请关闭后核对。");
   if (response.status === 422 || response.status === 400) throw new Error("请检查日期、体重和备注后重试。");
   if (!response.ok) throw new Error("保存失败，请稍后重试。");
