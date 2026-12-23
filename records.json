@@ -418,5 +418,40 @@
     "day": "2026-11-29",
     "weightMg": 3425000,
     "note": ""
+  },
+  {
+    "id": "nuomi-2026-12-14",
+    "cat": "nuomi",
+    "day": "2026-12-14",
+    "weightMg": 4300000,
+    "note": "自己站体重秤上的"
+  },
+  {
+    "id": "buding-2026-12-20",
+    "cat": "buding",
+    "day": "2026-12-20",
+    "weightMg": 3820000,
+    "note": ""
+  },
+  {
+    "id": "rousong-2026-12-20",
+    "cat": "rousong",
+    "day": "2026-12-20",
+    "weightMg": 2875000,
+    "note": ""
+  },
+  {
+    "id": "nuomi-2026-12-20",
+    "cat": "nuomi",
+    "day": "2026-12-20",
+    "weightMg": 4185000,
+    "note": ""
+  },
+  {
+    "id": "dami-2026-12-21",
+    "cat": "dami",
+    "day": "2026-12-21",
+    "weightMg": 3425000,
+    "note": ""
   }
 ]
