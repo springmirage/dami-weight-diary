@@ -1,10 +1,9 @@
-import type { WeighIn } from "./weight-diary";
+import { cats, validDay, type WeighIn } from "./weight-diary";
 
 type Change = { before: WeighIn | null; after: WeighIn };
 const pendingKey = "springmirage.dami-diary.pending.v1";
 const cachedKey = "springmirage.dami-diary.last-shared.v1";
 const api = "https://api.github.com/repos/springmirage/dami-weight-diary/contents/records.json";
-const source = "https://raw.githubusercontent.com/springmirage/dami-weight-diary/main/records.json";
 
 async function timedFetch(url: string, milliseconds: number, options: RequestInit = {}) {
   const controller = new AbortController();
@@ -19,95 +18,77 @@ async function timedFetch(url: string, milliseconds: number, options: RequestIni
   }
 }
 
-function read<T>(key: string, fallback: T): T {
-  try { return JSON.parse(localStorage.getItem(key) ?? "null") ?? fallback; }
-  catch { return fallback; }
-}
-
-function remember(rows: WeighIn[]) {
-  try { localStorage.setItem(cachedKey, JSON.stringify(rows)); }
-  catch { /* Reading the published site still works without browser storage. */ }
-}
-
-export const pending = () => read<Change[]>(pendingKey, []);
-
-function overlay(base: WeighIn[], changes: Change[]) {
-  const rows = new Map(base.map((row) => [row.id, row]));
-  for (const { after } of changes) rows.set(after.id, after);
-  return [...rows.values()];
-}
-
-export async function loadRecords(signal: AbortSignal) {
-  for (const url of [`${source}?t=${Date.now()}`, "./records.json"]) {
-    try {
-      const response = await timedFetch(url, 4500, { cache: "no-store", signal });
-      if (!response.ok) continue;
-      const base = await response.json() as WeighIn[];
-      if (!Array.isArray(base)) continue;
-      remember(base);
-      return overlay(base, pending());
-    } catch {
-      if (signal.aborted) throw new Error("已取消读取。");
-    }
-  }
-  const cached = read<WeighIn[] | null>(cachedKey, null);
-  if (cached) return overlay(cached, pending());
-  throw new Error("称重记录暂时无法读取，请重试。");
-}
-
-export function saveLocal(after: WeighIn, before: WeighIn | null) {
-  const edits = pending();
-  const original = edits.find((edit) => edit.after.id === after.id);
-  try {
-    const remaining = edits.filter((edit) => edit.after.id !== after.id);
-    const entry = { before: original ? original.before : before, after };
-    localStorage.setItem(pendingKey, JSON.stringify([...remaining, entry]));
-  } catch {
-    throw new Error("这个浏览器无法保存记录，请检查浏览器储存设置。");
-  }
-}
 
 function unchanged(a: WeighIn | undefined, b: WeighIn | null) {
   return b === null ? a === undefined : !!a && a.id === b.id && a.cat === b.cat &&
     a.day === b.day && a.weightMg === b.weightMg && a.note === b.note;
 }
 
-export async function publishPending(token: string) {
-  const changes = pending();
-  const headers = {
-    Authorization: `Bearer ${token}`,
-    Accept: "application/vnd.github+json",
-    "Content-Type": "application/json",
-  };
-  const current = await timedFetch(api, 15000, { headers, cache: "no-store" });
-  if (!current.ok) throw new Error("GitHub 无法读取记录。请检查令牌是否适用于此仓库。");
-  const { sha, content } = await current.json() as { sha: string; content: string };
-  const bytes = Uint8Array.from(atob(content.replace(/\s/g, "")), (char) => char.charCodeAt(0));
-  const remote = JSON.parse(new TextDecoder().decode(bytes)) as WeighIn[];
-  const remoteById = new Map(remote.map((row) => [row.id, row]));
-  if (changes.some(({ before, after }) => !unchanged(remoteById.get(after.id), before) && !unchanged(remoteById.get(after.id), after))) {
-    throw new Error("其他设备已修改其中一笔记录。试着修改本机记录后再同步。");
+
+function validate(rows: WeighIn[]) {
+  if (!Array.isArray(rows) || rows.some(row => !row || typeof row.id !== "string" || !row.id ||
+    !cats.some(cat => cat.id === row.cat) || !validDay(row.day) ||
+    !Number.isSafeInteger(row.weightMg) || row.weightMg <= 0 || typeof row.note !== "string") ||
+    new Set(rows.map(row => row.id)).size !== rows.length ||
+    new Set(rows.map(row => row.cat + "/" + row.day)).size !== rows.length)
+    throw new Error("云端数据格式异常或存在重复记录，请先核对。");
+}
+
+// Old versions used random IDs. Match imported entries by their actual fields.
+export function legacyRows(rows: WeighIn[]) {
+  try {
+    const edits: Change[] = JSON.parse(localStorage.getItem(pendingKey) || "[]");
+    const remaining = edits.filter(({after}) => !rows.some(row =>
+      unchanged({...row, id: after.id}, after) ||
+      (row.id === "nuomi-2026-12-14" && row.note === "自己站体重秤上的" &&
+       after.note === "站体重秤上的" && unchanged({...row, id: after.id, note: after.note}, after))));
+    if (edits.length && !remaining.length) localStorage.removeItem(pendingKey);
+    localStorage.removeItem(cachedKey);
+    return remaining.map(edit => edit.after);
+  } catch { return []; }
+}
+
+function headers(token: string) {
+  return {Accept: "application/vnd.github+json", ...(token ? {Authorization: "Bearer " + token} : {})};
+}
+
+export async function loadRecords(token: string, signal?: AbortSignal) {
+  const res = await timedFetch(api + "?ref=main", 12000, {headers: headers(token), cache: "no-store", signal})
+    .catch(() => { throw new Error("无法连接 GitHub，请检查网络后重试。"); });
+  if (res.status === 401) throw new Error("令牌无效或已过期，请重新授权。");
+  if (res.status === 429 || res.headers.get("x-ratelimit-remaining") === "0" && !res.ok)
+    throw new Error("GitHub 访问频率受限，请稍后重试或使用令牌。");
+  if (!res.ok) throw new Error("云端读取失败，请检查仓库权限后重试。");
+  const {sha, content} = await res.json();
+  if (!sha || !content) throw new Error("云端记录不完整。");
+  const rows: WeighIn[] = JSON.parse(new TextDecoder("utf-8", {fatal:true}).decode(
+    Uint8Array.from(atob(content), c => c.charCodeAt(0))));
+  validate(rows);
+  const left = Number(res.headers.get("x-ratelimit-remaining") ?? 60);
+  const reset = Number(res.headers.get("x-ratelimit-reset")) * 1000;
+  const delay = token ? 5000 : left > 48 ? 5000 : Math.max(75000, (reset - Date.now()) / Math.max(1, left - 4));
+  return {sha, rows, delay};
+}
+
+export async function saveRemote(token: string, after: WeighIn, before: WeighIn | null) {
+  if (!token) throw new Error("请输入 GitHub 令牌。");
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const {sha, rows} = await loadRecords(token);
+    const current = rows.find(row => row.id === after.id);
+    if (unchanged(current, after)) return rows;
+    if (!unchanged(current, before)) throw new Error("其他设备已修改此记录，请关闭后重新打开最新记录。");
+    if (rows.some(row => row.id !== after.id && row.cat === after.cat && row.day === after.day))
+      throw new Error("云端已有这只猫当天的记录，请在历史记录中修改。");
+    const merged = current ? rows.map(row => row.id === after.id ? after : row) : [...rows, after];
+    validate(merged);
+    const bytes = new TextEncoder().encode(JSON.stringify(merged, null, 2) + "\n");
+    const content = btoa(Array.from(bytes, b => String.fromCharCode(b)).join(""));
+    const res = await timedFetch(api, 18000, {
+      method: "PUT", headers: {...headers(token), "Content-Type":"application/json"},
+      body: JSON.stringify({branch:"main", message:"更新猫咪称重记录", sha, content}),
+    }).catch(() => {throw new Error("未收到保存确认，请核对云端记录后重试。");});
+    if (res.ok) return merged;
+    if (res.status !== 409) throw new Error("保存失败，请检查令牌有效期及此仓库的 Contents 读写权限。");
   }
-  const merged = overlay(remote, changes);
-  if (new Set(merged.map(({ cat, day }) => `${cat}/${day}`)).size !== merged.length) {
-    throw new Error("GitHub 已有同一只猫同一天的记录。请先核对日期再同步。");
-  }
-  const payload = new TextEncoder().encode(JSON.stringify(merged, null, 2) + "\n");
-  const base64 = btoa(Array.from(payload, (byte) => String.fromCharCode(byte)).join(""));
-  const updated = await timedFetch(api, 18000, {
-    method: "PUT", headers,
-    body: JSON.stringify({ message: "更新猫咪称重记录", branch: "main", sha, content: base64 }),
-  });
-  if (updated.status === 409) throw new Error("有其他设备刚刚同步过，请重试。");
-  if (!updated.ok) throw new Error("GitHub 拒绝写入，请核对令牌的仓库内容读写权限。");
-  remember(merged);
-  const pushed = new Map(changes.map(({ after }) => [after.id, after]));
-  const remaining = pending().flatMap((change) => {
-    const published = pushed.get(change.after.id);
-    if (!published) return [change];
-    if (unchanged(published, change.after)) return [];
-    return [{ before: published, after: change.after }];
-  });
-  localStorage.setItem(pendingKey, JSON.stringify(remaining));
-  return overlay(merged, remaining);
+  throw new Error("其他设备正在更新，请稍后重试。");
 }

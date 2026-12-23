@@ -10,11 +10,11 @@ import {
   type CatId, type Draft, type WeighIn,
 } from "./weight-diary";
 import { WeightChart } from "./weight-chart";
-import { loadRecords, pending, publishPending, saveLocal } from "./storage";
+import { loadRecords, legacyRows, saveRemote } from "./storage";
 
 type FilterCat = CatId | "all";
 type Range = 30 | 90 | "all";
-type Entry = { cat: CatId; record?: WeighIn };
+type Entry = { cat: CatId; record?: WeighIn; draft?: WeighIn };
 const ranges = [{ id: 30, name: "近 30 天" }, { id: 90, name: "近 90 天" }, { id: "all", name: "全部" }] as const;
 const sortNewest = (a: WeighIn, b: WeighIn) => b.day.localeCompare(a.day) || b.id.localeCompare(a.id);
 const catInfo = (cat: CatId) => cats.find(({ id }) => id === cat)!;
@@ -58,16 +58,49 @@ export function Diary() {
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
   const [editor, setEditor] = useState<Entry | null>(null);
-  const [sync, setSync] = useState(false);
   const [notice, setNotice] = useState("");
+  const [token, setToken] = useState("");
+  const [legacy, setLegacy] = useState<WeighIn[]>([]);
+  const [auth, setAuth] = useState(false);
+  const writing = useRef(false);
+  const revision = useRef(0);
 
   useEffect(() => {
-    const controller = new AbortController();
-    loadRecords(controller.signal)
-      .then((rows) => setRecords(rows.toSorted(sortNewest)))
-      .catch((error: Error) => { if (!controller.signal.aborted) setLoadError(error.message); });
-    return () => controller.abort();
-  }, [loadAttempt]);
+    let disposed = false;
+    let active: AbortController | undefined;
+    let timer: number;
+    async function refresh() {
+      window.clearTimeout(timer);
+      if (document.hidden || disposed || writing.current || active) return;
+      const version = revision.current;
+      active = new AbortController();
+      let delay = 90000;
+      try {
+        const result = await loadRecords(token, active.signal);
+        if (disposed || version !== revision.current) return;
+        setRecords(result.rows.toSorted(sortNewest));
+        setLegacy(legacyRows(result.rows));
+        setLoadError("");
+        delay = result.delay;
+      } catch (error) {
+        if (!disposed && version === revision.current) setLoadError(error instanceof Error ? error.message : "云端读取失败");
+      } finally {
+        active = undefined;
+        if (!disposed) timer = window.setTimeout(refresh, delay);
+      }
+    }
+    refresh();
+    const events = ["focus", "online", "pageshow"];
+    events.forEach(event => window.addEventListener(event, refresh));
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      disposed = true;
+      active?.abort();
+      window.clearTimeout(timer);
+      events.forEach(event => window.removeEventListener(event, refresh));
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, [loadAttempt, token]);
   useEffect(() => {
     if (!notice) return;
     const timer = window.setTimeout(() => setNotice(""), 4200);
@@ -104,15 +137,24 @@ export function Diary() {
     window.scrollTo({ top: 0 });
   }
 
-  async function save(draft: Draft, edit?: WeighIn) {
-    if (records?.some((row) => row.cat === draft.cat && row.day === draft.day && row.id !== edit?.id)) {
-      throw new Error("这只猫在所选日期已有记录，可以打开历史记录修改。");
+  async function save(draft: Draft, id: string, credential: string, edit?: WeighIn) {
+    if (writing.current) return;
+    writing.current = true;
+    revision.current++;
+    try {
+      const rows = await saveRemote(credential, {id, ...draft}, edit ?? null);
+      setToken(credential);
+      setRecords(rows.toSorted(sortNewest));
+      setLoadError("");
+      setEditor(null);
+      setNotice("已保存到云端");
+    } catch (error) {
+      setToken("");
+      throw error;
+    } finally {
+      writing.current = false;
+      setLoadAttempt(count => count + 1);
     }
-    const updated = { id: edit?.id ?? crypto.randomUUID(), ...draft };
-    saveLocal(updated, edit ?? null);
-    setRecords((before) => [...(before ?? []).filter(({ id }) => id !== updated.id), updated].toSorted(sortNewest));
-    setEditor(null);
-    setNotice(edit ? "已在本机更新" : "已保存到本机");
   }
 
   return (
@@ -145,10 +187,17 @@ export function Diary() {
           </button>
         </section>
 
-        {loadError ? <section className="panel loading-panel" role="alert">
-          <p>{loadError}</p>
-          <button className="outline-button" onClick={() => { setLoadError(""); setLoadAttempt((count) => count + 1); }}>重新加载</button>
-        </section> : !records ? <section className="panel loading-panel" aria-busy="true">正在加载称重记录…</section> :
+        {legacy.length > 0 && <details className="panel"><summary>旧版还有 {legacy.length} 笔与云端不一致，展开核对</summary>
+          <Records rows={legacy} onEdit={row => {
+            const record = records?.find(r => r.id === row.id || (r.cat === row.cat && r.day === row.day));
+            setEditor({cat: row.cat, record, draft: row});
+          }}/></details>}
+        {loadError && <section className="panel loading-panel" role="alert">
+          <p>{loadError}{records && " 当前列表可能已过期。"}</p>
+          <button className="outline-button" onClick={() => setLoadAttempt(count => count + 1)}>重新加载</button>
+          <button className="outline-button" onClick={() => setAuth(true)}>重新授权</button>
+        </section>}
+        {!records ? (loadError ? null : <section className="panel loading-panel" aria-busy="true">正在加载称重记录…</section>) :
           view === "overview" ? <>
             <div className="dashboard-grid">
               <section className="weight-card panel" aria-label="最新体重">
@@ -209,8 +258,8 @@ export function Diary() {
             <div className="panel-heading">
               <h2 id="all-records-title"><ClipboardList size={19} />称重记录 <span className="record-count">{history.length} 笔</span></h2>
               <div className="history-actions">
-              <button className="outline-button" onClick={() => setSync(true)} disabled={!pending().length}>
-                同步到 GitHub{pending().length ? `（${pending().length}）` : ""}
+              <button className="outline-button" onClick={() => token ? setToken("") : setAuth(true)}>
+                {token ? "退出授权" : "授权快速刷新"}
               </button>
               <button className="outline-button" disabled={!records.length} onClick={() => downloadRecords(records)}>
                 <ArrowDownToLine size={17} />导出全部 CSV
@@ -229,44 +278,33 @@ export function Diary() {
       </main>
 
       {notice && <div className="toast" role="status">{notice}</div>}
-      {editor && <Editor entry={editor} close={() => setEditor(null)} save={save} />}
-      {sync && <SyncDialog close={() => setSync(false)} onSynced={(rows) => {
-        setRecords(rows.toSorted(sortNewest));
-        setNotice("已同步到 GitHub");
-        setSync(false);
-      }} />}
+      {editor && <Editor token={token} entry={editor} close={() => setEditor(null)} save={save} />}
+      {auth && <AuthDialog close={() => setAuth(false)} authorize={value => { setToken(value); setAuth(false); }} />}
     </>
   );
 }
 
-function SyncDialog({ close, onSynced }: { close: () => void; onSynced: (rows: WeighIn[]) => void }) {
+function Credential() {
+  return <label>GitHub 令牌
+    <input name="github-token" type="password" required autoComplete="current-password" />
+    <small>仅授权 dami-weight-diary 的 Contents 读写权限。本次打开期间有效，记录和备注将公开。</small>
+  </label>;
+}
+
+function AuthDialog({ close, authorize }: {close: () => void; authorize: (value: string) => void}) {
   const dialog = useRef<HTMLDialogElement>(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
   useEffect(() => { dialog.current?.showModal(); }, []);
-  async function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (busy) return;
-    const form = event.currentTarget;
-    const token = String(new FormData(form).get("github-token") ?? "").trim();
-    form.reset();
-    setBusy(true);
-    setError("");
-    try { onSynced(await publishPending(token)); }
-    catch (failure) { setError(failure instanceof Error ? failure.message : "同步失败，请重试。"); }
-    finally { setBusy(false); }
-  }
-  return <dialog ref={dialog} className="entry-dialog" aria-labelledby="sync-title"
-    onCancel={(event) => { event.preventDefault(); if (!busy) close(); }}>
+  return <dialog ref={dialog} className="entry-dialog" onCancel={close} aria-label="云端授权">
     <div className="dialog-content">
-      <div className="panel-heading"><h2 id="sync-title">同步到 GitHub</h2></div>
-      <p className="sync-help">同步后，其他设备和访客都能看到这些记录。请输入仅授权此仓库内容读写的细粒度令牌。</p>
-      <form onSubmit={submit}>
-        <label>GitHub 令牌<input name="github-token" type="password" autoComplete="off" required disabled={busy} /></label>
-        {error && <p className="form-error" role="alert">{error}</p>}
+      <h2>云端授权</h2>
+      <form onSubmit={event => {
+        event.preventDefault();
+        authorize(String(new FormData(event.currentTarget).get("github-token") ?? "").trim());
+      }}>
+        <Credential/>
         <div className="dialog-actions">
-          <button type="button" className="outline-button" disabled={busy} onClick={close}>取消</button>
-          <button type="submit" className="primary-button" disabled={busy}>{busy ? "正在同步…" : "同步记录"}</button>
+          <button className="outline-button" type="button" onClick={close}>取消</button>
+          <button className="primary-button" type="submit">连接云端</button>
         </div>
       </form>
     </div>
@@ -287,11 +325,13 @@ function Records({ rows, onEdit }: { rows: WeighIn[]; onEdit: (record: WeighIn) 
   </table>;
 }
 
-function Editor({ entry, close, save }: {
-  entry: Entry; close: () => void; save: (draft: Draft, edit?: WeighIn) => Promise<void>;
+function Editor({ entry, close, save, token }: {
+  token: string;
+  entry: Entry; close: () => void; save: (draft: Draft, id: string, credential: string, edit?: WeighIn) => Promise<void>;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
-  const { record } = entry;
+  const record = entry.draft ?? entry.record;
+  const [id] = useState(() => entry.record?.id ?? entry.draft?.id ?? crypto.randomUUID());
   const [primary, setPrimary] = useState<CatId>(entry.cat);
   const [day, setDay] = useState(record?.day ?? todayInShanghai());
   const [weight, setWeight] = useState(record ? grams(record.weightMg) : "");
@@ -302,7 +342,7 @@ function Editor({ entry, close, save }: {
 
   useEffect(() => { dialog.current?.showModal(); }, []);
 
-  async function submit(event: FormEvent) {
+  async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (working) return;
     setError("");
@@ -311,8 +351,9 @@ function Editor({ entry, close, save }: {
       setError("请检查体重，可填写 3600 或 3.6kg。");
       return;
     }
+    const credential = token || String(new FormData(event.currentTarget).get("github-token") ?? "").trim();
     setWorking(true);
-    try { await save({ cat: primary, day, weightMg, note: note.trim() }, record); }
+    try { await save({ cat: primary, day, weightMg, note: note.trim() }, id, credential, entry.record); }
     catch (failure) { setError(failure instanceof Error ? failure.message : "保存失败，请重试。"); }
     finally { setWorking(false); }
   }
@@ -344,11 +385,12 @@ function Editor({ entry, close, save }: {
             </div>
           </div>
           <label>备注 <small>选填</small><textarea rows={2} maxLength={240} value={note} onChange={(event) => setNote(event.target.value)} /></label>
+          {!token && <Credential/>}
         </fieldset>
         {error && <p className="form-error" role="alert">{error}</p>}
         <div className="dialog-actions">
           <button type="button" className="outline-button" disabled={working} onClick={close}>取消</button>
-          <button type="submit" className="primary-button" disabled={working}>{working ? "正在保存…" : "保存记录"}</button>
+          <button type="submit" className="primary-button" disabled={working}>{working ? "正在保存…" : "保存到云端"}</button>
         </div>
       </form>
     </div>
