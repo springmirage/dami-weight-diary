@@ -52,6 +52,24 @@ function headers(token: string) {
   return {Accept: "application/vnd.github+json", ...(token ? {Authorization: "Bearer " + token} : {})};
 }
 
+export async function readDiary(token: string, signal: AbortSignal, allowSnapshot: boolean) {
+  try { return {...await loadRecords(token, signal), warning: ""}; }
+  catch (error) {
+    if (signal.aborted || token || !allowSnapshot) throw error;
+    // Only bootstrap an empty view. Never replace an existing API result with a delayed snapshot.
+    for (const url of ["./records.json", "https://raw.githubusercontent.com/springmirage/dami-weight-diary/main/records.json"]) {
+      try {
+        const response = await timedFetch(url + "?v=" + Date.now(), 8000, {cache:"no-store", signal});
+        if (!response.ok) continue;
+        const rows: WeighIn[] = await response.json();
+        validate(rows);
+        return {rows, delay: 90000, warning: "正在显示网站已发布的记录，更新可能延迟。"};
+      } catch { if (signal.aborted) throw error; }
+    }
+    throw error;
+  }
+}
+
 export async function loadRecords(token: string, signal?: AbortSignal) {
   const res = await timedFetch(api + "?ref=main", 12000, {headers: headers(token), cache: "no-store", signal})
     .catch(() => { throw new Error("无法连接 GitHub，请检查网络后重试。"); });
@@ -66,7 +84,7 @@ export async function loadRecords(token: string, signal?: AbortSignal) {
   validate(rows);
   const left = Number(res.headers.get("x-ratelimit-remaining") ?? 60);
   const reset = Number(res.headers.get("x-ratelimit-reset")) * 1000;
-  const delay = token ? 5000 : left > 48 ? 5000 : Math.max(75000, (reset - Date.now()) / Math.max(1, left - 4));
+  const delay = token ? 5000 : Math.max(75000, (reset - Date.now()) / Math.max(1, left - 4));
   return {sha, rows, delay};
 }
 

@@ -10,7 +10,7 @@ import {
   type CatId, type Draft, type WeighIn,
 } from "./weight-diary";
 import { WeightChart } from "./weight-chart";
-import { loadRecords, legacyRows, saveRemote } from "./storage";
+import { readDiary, legacyRows, saveRemote } from "./storage";
 
 type FilterCat = CatId | "all";
 type Range = 30 | 90 | "all";
@@ -62,6 +62,7 @@ export function Diary() {
   const [token, setToken] = useState("");
   const [legacy, setLegacy] = useState<WeighIn[]>([]);
   const [auth, setAuth] = useState(false);
+  const confirmed = useRef(false);
   const writing = useRef(false);
   const revision = useRef(0);
 
@@ -76,11 +77,14 @@ export function Diary() {
       active = new AbortController();
       let delay = 90000;
       try {
-        const result = await loadRecords(token, active.signal);
+        const result = await readDiary(token, active.signal, !confirmed.current);
         if (disposed || version !== revision.current) return;
         setRecords(result.rows.toSorted(sortNewest));
-        setLegacy(legacyRows(result.rows));
-        setLoadError("");
+        if (!result.warning) {
+          confirmed.current = true;
+          setLegacy(legacyRows(result.rows));
+        }
+        setLoadError(result.warning);
         delay = result.delay;
       } catch (error) {
         if (!disposed && version === revision.current) setLoadError(error instanceof Error ? error.message : "云端读取失败");
@@ -143,6 +147,7 @@ export function Diary() {
     revision.current++;
     try {
       const rows = await saveRemote(credential, {id, ...draft}, edit ?? null);
+      confirmed.current = true;
       setToken(credential);
       setRecords(rows.toSorted(sortNewest));
       setLoadError("");
@@ -193,7 +198,7 @@ export function Diary() {
             setEditor({cat: row.cat, record, draft: row});
           }}/></details>}
         {loadError && <section className="panel loading-panel" role="alert">
-          <p>{loadError}{records && " 当前列表可能已过期。"}</p>
+          <p>{loadError}{records && confirmed.current && " 当前列表可能已过期。"}</p>
           <button className="outline-button" onClick={() => setLoadAttempt(count => count + 1)}>重新加载</button>
           <button className="outline-button" onClick={() => setAuth(true)}>重新授权</button>
         </section>}
