@@ -3,7 +3,7 @@ import { cats, validDay, type WeighIn } from "./weight-diary";
 type Change = { before: WeighIn | null; after: WeighIn };
 const pendingKey = "springmirage.dami-diary.pending.v1";
 const cachedKey = "springmirage.dami-diary.last-shared.v1";
-const api: string = "";
+const api: string = "https://wowclaw.games/dami/api/records";
 export const configured = Boolean(api);
 
 async function timedFetch(url: string, milliseconds: number, options: RequestInit = {}) {
@@ -29,7 +29,8 @@ function unchanged(a: WeighIn | undefined, b: WeighIn | null) {
 function validate(rows: WeighIn[]) {
   if (!Array.isArray(rows) || rows.some(row => !row || typeof row.id !== "string" || !row.id ||
     !cats.some(cat => cat.id === row.cat) || !validDay(row.day) ||
-    !Number.isSafeInteger(row.weightMg) || row.weightMg <= 0 || typeof row.note !== "string") ||
+    !Number.isSafeInteger(row.weightMg) || row.weightMg <= 0 || row.weightMg > 50000000 ||
+    typeof row.note !== "string" || Array.from(row.note).length > 240) ||
     new Set(rows.map(row => row.id)).size !== rows.length ||
     new Set(rows.map(row => row.cat + "/" + row.day)).size !== rows.length)
     throw new Error("云端数据格式异常或存在重复记录，请先核对。");
@@ -50,12 +51,12 @@ export function legacyRows(rows: WeighIn[]) {
 }
 
 export async function readDiary(signal: AbortSignal) {
-  const response = await timedFetch(api || "./records.json?v=" + Date.now(), 12000,
-    {signal, cache:"no-store", redirect:"error"}).catch(() => {throw new Error("暂时无法连接云端，请检查网络。");});
+  const response = await timedFetch(api, 12000,
+    {signal, cache:"no-store", credentials:"omit", redirect:"error"}).catch(() => {throw new Error("暂时无法连接云端，请检查网络。");});
   if (!response.ok) throw new Error("云端暂时无法读取，请稍后重试。");
   const rows: WeighIn[] = await response.json();
   validate(rows);
-  return {rows, warning:"", delay: configured ? 5000 : 90000};
+  return {rows, warning:"", delay: 5000};
 }
 
 export async function saveRemote(password: string, after: WeighIn, before: WeighIn | null) {
@@ -69,6 +70,7 @@ export async function saveRemote(password: string, after: WeighIn, before: Weigh
   if (response.status === 401) throw new Error("家庭密码错误，请重新输入。");
   if (response.status === 429) throw new Error("尝试次数过多，请稍后再试。");
   if (response.status === 409) throw new Error("其他设备已修改此记录或当天已有记录，请关闭后核对。");
+  if (response.status === 422 || response.status === 400) throw new Error("请检查日期、体重和备注后重试。");
   if (!response.ok) throw new Error("保存失败，请稍后重试。");
   const rows: WeighIn[] = await response.json();
   validate(rows);

@@ -74,10 +74,10 @@ export function Diary() {
       if (document.hidden || disposed || writing.current || active) return;
       const version = revision.current;
       active = new AbortController();
-      let delay = 90000;
+      let delay = 5000;
       try {
         const result = await readDiary(active.signal);
-        if (disposed || version !== revision.current) return;
+        if (disposed || version !== revision.current || active.signal.aborted) return;
         setRecords(result.rows.toSorted(sortNewest));
         if (!result.warning) {
           confirmed.current = true;
@@ -86,7 +86,7 @@ export function Diary() {
         setLoadError(result.warning);
         delay = result.delay;
       } catch (error) {
-        if (!disposed && version === revision.current) setLoadError(error instanceof Error ? error.message : "云端读取失败");
+        if (!disposed && !active.signal.aborted && version === revision.current) setLoadError(error instanceof Error ? error.message : "云端读取失败");
       } finally {
         active = undefined;
         if (!disposed) timer = window.setTimeout(refresh, delay);
@@ -95,13 +95,21 @@ export function Diary() {
     refresh();
     const events = ["focus", "online", "pageshow"];
     events.forEach(event => window.addEventListener(event, refresh));
-    document.addEventListener("visibilitychange", refresh);
+    function visibility() {
+      if (document.hidden) {
+        window.clearTimeout(timer);
+        active?.abort();
+      } else {
+        setLoadAttempt(count => count + 1);
+      }
+    }
+    document.addEventListener("visibilitychange", visibility);
     return () => {
       disposed = true;
       active?.abort();
       window.clearTimeout(timer);
       events.forEach(event => window.removeEventListener(event, refresh));
-      document.removeEventListener("visibilitychange", refresh);
+      document.removeEventListener("visibilitychange", visibility);
     };
   }, [loadAttempt]);
   useEffect(() => {
